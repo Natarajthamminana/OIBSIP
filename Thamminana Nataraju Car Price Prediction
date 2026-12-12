@@ -1,0 +1,321 @@
+import os
+import warnings
+warnings.filterwarnings("ignore")
+
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+import seaborn as sns
+
+from sklearn.model_selection import train_test_split
+from sklearn.preprocessing import OneHotEncoder
+from sklearn.compose import ColumnTransformer
+from sklearn.pipeline import Pipeline
+from sklearn.linear_model import LinearRegression
+from sklearn.ensemble import RandomForestRegressor, GradientBoostingRegressor
+from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
+
+sns.set_theme(style="whitegrid")
+plt.rcParams["figure.figsize"] = (10, 6)
+
+CURRENT_YEAR = 2026
+
+
+# ------------------------------------------------------------------------------
+# Step 2: Download / Load Dataset
+# ------------------------------------------------------------------------------
+def load_car_dataset(candidate_files=("car data.csv", "cardekho.csv", "cars.csv")):
+    """
+    Loads a used-car CSV if available in the working directory; otherwise builds a
+    self-contained sample dataset so the script runs cleanly without errors.
+    """
+    for fname in candidate_files:
+        if os.path.exists(fname):
+            df_loaded = pd.read_csv(fname)
+            # Normalize common Cardekho / Kaggle column names
+            rename_map = {}
+            for col in df_loaded.columns:
+                low = col.strip().lower()
+                if low in {"selling_price", "selling price", "price"}:
+                    rename_map[col] = "Selling_Price"
+                elif low in {"car_name", "name", "car name", "model"}:
+                    rename_map[col] = "Car_Name"
+                elif low in {"year"}:
+                    rename_map[col] = "Year"
+                elif low in {"kms_driven", "mileage", "km_driven", "driven_kms"}:
+                    rename_map[col] = "Mileage_Km"
+                elif low in {"fuel_type", "fuel"}:
+                    rename_map[col] = "Fuel_Type"
+                elif low in {"transmission"}:
+                    rename_map[col] = "Transmission"
+                elif low in {"seller_type", "seller"}:
+                    rename_map[col] = "Seller_Type"
+                elif low in {"owner"}:
+                    rename_map[col] = "Owner"
+            df_loaded = df_loaded.rename(columns=rename_map)
+            return df_loaded, f"Loaded external dataset from '{fname}'"
+
+    # Self-contained fallback dataset (36 used-car records)
+    rows = [
+        ("Maruti Swift", 2022, 18500, "Petrol", "Manual", "Individual", "First Owner", 6.45),
+        ("Maruti Swift", 2020, 32000, "petrol", "Manual", "Dealer", "First Owner", 5.20),
+        ("Maruti Baleno", 2023, 12000, "Petrol", "Automatic", "Dealer", "First Owner", 7.85),
+        ("Maruti Dzire", 2019, 45000, "Diesel", "Manual", "Individual", "Second Owner", 5.60),
+        ("Hyundai i20", 2021, 24000, "Petrol", "Manual", "Dealer", "First Owner", 6.90),
+        ("Hyundai i20", 2018, 49000, "petrol", "Manual", "Individual", "Second Owner", 4.75),
+        ("Hyundai Creta", 2023, 15000, "Diesel", "Automatic", "Dealer", "First Owner", 14.80),
+        ("Hyundai Creta", 2020, 38000, "Petrol", "Manual", "Dealer", "First Owner", 10.40),
+        ("Hyundai Verna", 2019, 41000, "Diesel", "Manual", "Individual", "First Owner", 7.10),
+        ("Honda City", 2022, 19500, "Petrol", "Automatic", "Dealer", "First Owner", 10.90),
+        ("Honda City", 2018, 54000, "petrol", "Manual", "Individual", "Second Owner", 6.15),
+        ("Honda Amaze", 2021, 21000, "Diesel", "Manual", "Dealer", "First Owner", 6.30),
+        ("Toyota Innova", 2022, 28000, "Diesel", "Manual", "Dealer", "First Owner", 18.50),
+        ("Toyota Innova", 2017, 76000, "Diesel", "Manual", "Individual", "Second Owner", 11.20),
+        ("Toyota Fortuner", 2021, 35000, "Diesel", "Automatic", "Dealer", "First Owner", 31.00),
+        ("Toyota Fortuner", 2018, 68000, "diesel", "Automatic", "Individual", "First Owner", 23.50),
+        ("Tata Nexon", 2023, 11000, "Petrol", "Automatic", "Dealer", "First Owner", 9.40),
+        ("Tata Nexon", 2021, 27500, "Diesel", "Manual", "Individual", "First Owner", 8.10),
+        ("Tata Punch", 2024, 6500, "Petrol", "Manual", "Dealer", "First Owner", 6.80),
+        ("Tata Harrier", 2020, 42000, "Diesel", "Manual", "Dealer", "First Owner", 13.60),
+        ("Mahindra XUV700", 2023, 14000, "Diesel", "Automatic", "Dealer", "First Owner", 17.90),
+        ("Mahindra Thar", 2022, 22000, "Petrol", "Manual", "Individual", "First Owner", 12.75),
+        ("Mahindra Scorpio", 2019, 51000, "Diesel", "Manual", "Individual", "Second Owner", 9.80),
+        ("Kia Seltos", 2022, 20500, "Petrol", "Automatic", "Dealer", "First Owner", 12.30),
+        ("Kia Seltos", 2020, 36000, "Diesel", "Manual", "Dealer", "First Owner", 10.60),
+        ("Volkswagen Polo", 2018, 46000, "Petrol", "Manual", "Individual", "First Owner", 4.95),
+        ("Volkswagen Virtus", 2023, 9500, "Petrol", "Automatic", "Dealer", "First Owner", 12.60),
+        ("Skoda Slavia", 2022, 16000, "Petrol", "Automatic", "Dealer", "First Owner", 11.80),
+        ("MG Hector", 2021, 29000, "Petrol", "Automatic", "Dealer", "First Owner", 12.90),
+        ("Maruti Ertiga", 2021, 31000, "CNG", "Manual", "Individual", "First Owner", 8.40),
+        ("Maruti WagonR", 2017, 58000, "cng", "Manual", "Individual", "Second Owner", 3.45),
+        ("Hyundai Grand i10", 2019, 34000, "Petrol", "Manual", "Dealer", "First Owner", 4.85),
+        ("Ford EcoSport", 2018, 47000, "Diesel", "Manual", "Individual", "First Owner", 5.75),
+        ("Renault Kiger", 2022, 17500, "Petrol", "Manual", "Dealer", "First Owner", 6.25),
+        ("Nissan Magnite", 2021, 23000, "Petrol", "Manual", "Dealer", "First Owner", 6.10),
+        ("Honda City", 2022, 19500, "Petrol", "Automatic", "Dealer", "First Owner", 10.90),  # duplicate row for testing
+    ]
+    cols = [
+        "Car_Name", "Year", "Mileage_Km", "Fuel_Type",
+        "Transmission", "Seller_Type", "Owner", "Selling_Price"
+    ]
+    df_fallback = pd.DataFrame(rows, columns=cols)
+    info_msg = (
+        f"No '{candidate_files[0]}' found in current directory; using built-in used-car sample dataset "
+        "(place Kaggle 'car data.csv' in this folder to run on the full dataset)."
+    )
+    return df_fallback, info_msg
+
+
+df, source_msg = load_car_dataset()
+
+print("=== 1. DATASET LOADING ===")
+print(source_msg)
+print(f"Initial Shape: {df.shape[0]} rows x {df.shape[1]} columns\n")
+
+
+# ------------------------------------------------------------------------------
+# Step 3: Data Cleaning
+# (handle null values, remove duplicates, fix inconsistent categories)
+# ------------------------------------------------------------------------------
+print("=== 2. DATA CLEANING ===")
+print("Missing values before cleaning:\n", df.isnull().sum(), "\n")
+
+initial_rows = len(df)
+df = df.drop_duplicates().reset_index(drop=True)
+duplicates_removed = initial_rows - len(df)
+
+# Fill any missing numeric values with median and categorical values with mode
+for col in df.select_dtypes(include=[np.number]).columns:
+    if df[col].isnull().any():
+        df[col] = df[col].fillna(df[col].median())
+
+for col in df.select_dtypes(include=["object", "string"]).columns:
+    if df[col].isnull().any():
+        df[col] = df[col].fillna(df[col].mode()[0])
+    # Clean whitespace and standardize capitalization (e.g., "petrol" -> "Petrol")
+    df[col] = df[col].astype(str).str.strip().str.title()
+
+print(f"Duplicate rows removed : {duplicates_removed}")
+print(f"Cleaned Shape          : {df.shape[0]} rows x {df.shape[1]} columns")
+print("Missing values after cleaning:\n", df.isnull().sum().to_dict())
+print("Standardized Fuel_Type values :", sorted(df["Fuel_Type"].unique()))
+print("Standardized Transmission vals:", sorted(df["Transmission"].unique()), "\n")
+
+
+# ------------------------------------------------------------------------------
+# Step 4: Feature Engineering
+# (calculate Car_Age from Year; extract Brand from Car_Name)
+# ------------------------------------------------------------------------------
+df["Car_Age"] = (CURRENT_YEAR - df["Year"]).clip(lower=0)
+df["Brand"] = df["Car_Name"].astype(str).str.split().str[0].str.title()
+
+print("=== 3. FEATURE ENGINEERING ===")
+print(df[["Car_Name", "Brand", "Year", "Car_Age", "Fuel_Type", "Selling_Price"]].head(6).to_string(index=False))
+print()
+
+
+# ------------------------------------------------------------------------------
+# Step 5: Exploratory Data Analysis (EDA) & Visualisations
+# (Selling_Price distribution, Price vs. Fuel_Type boxplot, Price vs. Car_Age scatter)
+# ------------------------------------------------------------------------------
+print("=== 4. EXPLORATORY DATA ANALYSIS (EDA) ===")
+print(df[["Year", "Car_Age", "Mileage_Km", "Selling_Price"]].describe().round(2), "\n")
+print("Mean Selling Price by Fuel Type (Lakhs):\n", df.groupby("Fuel_Type")["Selling_Price"].mean().round(2), "\n")
+
+fig, axes = plt.subplots(1, 3, figsize=(18, 5))
+
+# 5a. Distribution of selling prices
+sns.histplot(df["Selling_Price"], kde=True, bins=12, ax=axes[0], color="steelblue")
+axes[0].set_title("Distribution of Selling Prices")
+axes[0].set_xlabel("Selling Price (Lakhs)")
+
+# 5b. Price vs. Fuel Type box plot
+sns.boxplot(data=df, x="Fuel_Type", y="Selling_Price", hue="Fuel_Type", legend=False, ax=axes[1])
+axes[1].set_title("Selling Price vs. Fuel Type")
+axes[1].set_xlabel("Fuel Type")
+axes[1].set_ylabel("Selling Price (Lakhs)")
+
+# 5c. Price vs. Car Age scatter plot
+sns.scatterplot(data=df, x="Car_Age", y="Selling_Price", hue="Fuel_Type", s=70, ax=axes[2])
+axes[2].set_title("Selling Price vs. Car Age")
+axes[2].set_xlabel("Car Age (Years)")
+axes[2].set_ylabel("Selling Price (Lakhs)")
+
+plt.tight_layout()
+plt.savefig("car_price_eda.png", dpi=300, bbox_inches="tight")
+plt.show()
+
+
+# ------------------------------------------------------------------------------
+# Step 6: Feature Correlation Heatmap & Categorical Encoding Setup
+# ------------------------------------------------------------------------------
+numeric_cols = ["Year", "Car_Age", "Mileage_Km", "Selling_Price"]
+corr_matrix = df[numeric_cols].corr()
+
+print("=== 5. NUMERIC FEATURE CORRELATION MATRIX ===")
+print(corr_matrix.round(4), "\n")
+
+plt.figure(figsize=(8, 6))
+sns.heatmap(corr_matrix, annot=True, cmap="coolwarm", fmt=".2f", square=True)
+plt.title("Feature Correlation Heatmap")
+plt.tight_layout()
+plt.savefig("car_price_correlation_heatmap.png", dpi=300, bbox_inches="tight")
+plt.show()
+
+feature_cols = ["Brand", "Car_Age", "Mileage_Km", "Fuel_Type", "Transmission", "Seller_Type", "Owner"]
+categorical_cols = ["Brand", "Fuel_Type", "Transmission", "Seller_Type", "Owner"]
+numerical_cols = ["Car_Age", "Mileage_Km"]
+
+X = df[feature_cols].copy()
+y = df["Selling_Price"].copy()
+
+preprocessor = ColumnTransformer(
+    transformers=[
+        ("cat", OneHotEncoder(handle_unknown="ignore"), categorical_cols),
+        ("num", "passthrough", numerical_cols)
+    ]
+)
+
+
+# ------------------------------------------------------------------------------
+# Step 7: Train / Test Split
+# ------------------------------------------------------------------------------
+X_train, X_test, y_train, y_test = train_test_split(
+    X,
+    y,
+    test_size=0.20,
+    random_state=42
+)
+
+print("=== 6. TRAIN / TEST SPLIT ===")
+print(f"Training Set Size : {X_train.shape[0]} cars (80%)")
+print(f"Testing Set Size  : {X_test.shape[0]} cars (20%)\n")
+
+
+# ------------------------------------------------------------------------------
+# Step 8: Train Multiple Regression Models & Evaluate (MAE, RMSE, R^2)
+# ------------------------------------------------------------------------------
+regressors = {
+    "Linear Regression": LinearRegression(),
+    "Random Forest Regressor": RandomForestRegressor(n_estimators=200, random_state=42),
+    "Gradient Boosting Regressor": GradientBoostingRegressor(random_state=42)
+}
+
+eval_rows = []
+fitted_pipelines = {}
+
+print("=== 7. REGRESSION MODEL EVALUATION (MAE, RMSE, R^2) ===")
+for name, reg in regressors.items():
+    pipe = Pipeline([
+        ("preprocess", preprocessor),
+        ("model", reg)
+    ])
+    pipe.fit(X_train, y_train)
+    preds = pipe.predict(X_test)
+
+    mae = mean_absolute_error(y_test, preds)
+    rmse = np.sqrt(mean_squared_error(y_test, preds))
+    r2 = r2_score(y_test, preds)
+
+    fitted_pipelines[name] = pipe
+    eval_rows.append({
+        "Model": name,
+        "MAE": round(mae, 4),
+        "RMSE": round(rmse, 4),
+        "R2_Score": round(r2, 4)
+    })
+
+    print(f"Model: {name}")
+    print(f"  MAE      : {mae:.4f}")
+    print(f"  RMSE     : {rmse:.4f}")
+    print(f"  R2 Score : {r2:.4f}\n")
+
+results_df = pd.DataFrame(eval_rows).sort_values(
+    by=["R2_Score", "RMSE"], ascending=[False, True]
+).reset_index(drop=True)
+
+print("=== MODEL COMPARISON SUMMARY ===")
+print(results_df.to_string(index=False), "\n")
+
+
+# ------------------------------------------------------------------------------
+# Step 9: Feature Importance Chart for the Best-Performing Model
+# ------------------------------------------------------------------------------
+best_model_name = results_df.loc[0, "Model"]
+best_pipe = fitted_pipelines[best_model_name]
+
+# Extract transformed feature names
+ohe_feature_names = list(
+    best_pipe.named_steps["preprocess"]
+    .named_transformers_["cat"]
+    .get_feature_names_out(categorical_cols)
+)
+all_feature_names = ohe_feature_names + numerical_cols
+
+best_estimator = best_pipe.named_steps["model"]
+if hasattr(best_estimator, "feature_importances_"):
+    importances = best_estimator.feature_importances_
+elif hasattr(best_estimator, "coef_"):
+    importances = np.abs(np.ravel(best_estimator.coef_))
+else:
+    importances = np.zeros(len(all_feature_names))
+
+imp_df = pd.DataFrame({
+    "Feature": all_feature_names,
+    "Importance": importances
+}).sort_values(by="Importance", ascending=False).reset_index(drop=True)
+
+print(f"=== 8. TOP FEATURE IMPORTANCES ({best_model_name}) ===")
+print(imp_df.head(10).to_string(index=False), "\n")
+
+top_k = imp_df.head(10).iloc[::-1]
+plt.figure(figsize=(10, 6))
+plt.barh(top_k["Feature"], top_k["Importance"], color="teal")
+plt.title(f"Top 10 Feature Importances — {best_model_name}")
+plt.xlabel("Importance Score")
+plt.ylabel("Feature")
+plt.tight_layout()
+plt.savefig("car_price_feature_importance.png", dpi=300, bbox_inches="tight")
+plt.show()
+
+print(f"Best-Performing Model: {best_model_name} (R2 = {results_df.loc[0, 'R2_Score']:.4f}, RMSE = {results_df.loc[0, 'RMSE']:.4f}, MAE = {results_df.loc[0, 'MAE']:.4f})")
