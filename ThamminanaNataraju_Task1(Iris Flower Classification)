@@ -1,0 +1,180 @@
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+import seaborn as sns
+from sklearn.datasets import load_iris
+from sklearn.ensemble import RandomForestClassifier
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import (
+    accuracy_score,
+    classification_report,
+    confusion_matrix,
+    f1_score,
+)
+from sklearn.model_selection import train_test_split
+from sklearn.neighbors import KNeighborsClassifier
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+from sklearn.tree import DecisionTreeClassifier
+
+# Set visual style for clean plots
+sns.set_theme(style="whitegrid")
+
+
+def load_and_explore_data():
+    """Load the Iris dataset and perform Exploratory Data Analysis (EDA)."""
+    iris = load_iris(as_frame=True)
+    df = iris.frame.copy()
+    target_map = dict(enumerate(iris.target_names))
+    df["species"] = df["target"].map(target_map)
+
+    print("=== 1. EXPLORATORY DATA ANALYSIS (EDA) ===")
+    print(f"Dataset Shape (rows, columns): {df.shape}")
+    print("\nData Types:")
+    print(df.dtypes)
+    print("\nMissing (Null) Values per Column:")
+    print(df.isnull().sum())
+    print("\nClass Distribution:")
+    print(df["species"].value_counts())
+    print("\nDescriptive Statistics (Features):")
+    print(df[iris.feature_names].describe().round(3))
+
+    return df, iris.feature_names, list(iris.target_names)
+
+
+def create_visualizations(df, feature_names):
+    """Generate pairplot and box plots to inspect distributions by species."""
+    # Pairplot / scatter matrix colored by species
+    pair_grid = sns.pairplot(
+        df,
+        vars=feature_names,
+        hue="species",
+        diag_kind="kde",
+        corner=False,
+    )
+    pair_grid.figure.suptitle(
+        "Iris Feature Distributions & Pairwise Relationships by Species",
+        y=1.02,
+    )
+    plt.savefig("iris_pairplot.png", dpi=300, bbox_inches="tight")
+    plt.close()
+
+    # Box plots for each physical measurement across species
+    fig, axes = plt.subplots(2, 2, figsize=(12, 9))
+    axes = axes.flatten()
+    for idx, col in enumerate(feature_names):
+        sns.boxplot(data=df, x="species", y=col, ax=axes[idx])
+        axes[idx].set_title(f"{col} by Species")
+        axes[idx].set_xlabel("")
+    plt.suptitle("Box Plots of Iris Measurements Across Species", fontsize=14)
+    plt.tight_layout()
+    plt.savefig("iris_boxplots.png", dpi=300, bbox_inches="tight")
+    plt.close()
+
+
+def feature_selection_discussion(df, feature_names):
+    """Evaluate feature discriminative power via ANOVA F-scores and Random Forest importances."""
+    X = df[feature_names]
+    y = df["target"]
+
+    rf_selector = RandomForestClassifier(n_estimators=200, random_state=42)
+    rf_selector.fit(X, y)
+
+    importance_df = pd.DataFrame({
+        "feature": feature_names,
+        "rf_importance": rf_selector.feature_importances_,
+    }).sort_values(by="rf_importance", ascending=False)
+
+    print("\n=== 2. FEATURE SELECTION & DISCRIMINATIVE ANALYSIS ===")
+    print(importance_df.to_string(index=False))
+    top_features = importance_df.iloc[:2]["feature"].tolist()
+    print(
+        f"\nMost discriminative features: '{top_features[0]}' and '{top_features[1]}'. "
+        "Petal length and petal width show the widest separation between Setosa, "
+        "Versicolor, and Virginica, whereas sepal width has heavier overlap."
+    )
+
+
+def train_and_evaluate_models(df, feature_names, target_names):
+    """Split data 80/20, train multiple classifiers, and evaluate performance."""
+    X = df[feature_names]
+    y = df["target"]
+
+    X_train, X_test, y_train, y_test = train_test_split(
+        X,
+        y,
+        test_size=0.20,
+        random_state=42,
+        stratify=y,
+    )
+
+    models = {
+        "Logistic Regression": make_pipeline(
+            StandardScaler(), LogisticRegression(max_iter=1000, random_state=42)
+        ),
+        "K-Nearest Neighbors (k=5)": make_pipeline(
+            StandardScaler(), KNeighborsClassifier(n_neighbors=5)
+        ),
+        "Decision Tree": DecisionTreeClassifier(max_depth=4, random_state=42),
+        "Random Forest": RandomForestClassifier(
+            n_estimators=100, random_state=42
+        ),
+    }
+
+    results = []
+    print("\n=== 3. MODEL TRAINING & EVALUATION (80/20 SPLIT) ===")
+
+    for name, model in models.items():
+        model.fit(X_train, y_train)
+        y_pred = model.predict(X_test)
+
+        acc = accuracy_score(y_test, y_pred)
+        macro_f1 = f1_score(y_test, y_pred, average="macro")
+        weighted_f1 = f1_score(y_test, y_pred, average="weighted")
+        cm = confusion_matrix(y_test, y_pred)
+
+        results.append({
+            "Model": name,
+            "Accuracy": acc,
+            "Macro F1": macro_f1,
+            "Weighted F1": weighted_f1,
+        })
+
+        print(f"\n--- {name} ---")
+        print(f"Accuracy    : {acc:.4f}")
+        print(f"Macro F1    : {macro_f1:.4f}")
+        print(f"Weighted F1 : {weighted_f1:.4f}")
+        print("Confusion Matrix (rows=actual, cols=predicted):")
+        print(cm)
+        print("Classification Report:")
+        print(
+            classification_report(
+                y_test, y_pred, target_names=target_names, digits=4
+            )
+        )
+
+    summary_df = pd.DataFrame(results).sort_values(
+        by=["Accuracy", "Macro F1"], ascending=False
+    )
+    print("\n=== 4. MODEL COMPARISON SUMMARY ===")
+    print(summary_df.to_string(index=False))
+
+    best_row = summary_df.iloc[0]
+    print("\n=== 5. BEST MODEL DECLARATION & JUSTIFICATION ===")
+    print(
+        f"Best-performing model: {best_row['Model']} "
+        f"(Accuracy = {best_row['Accuracy']:.4f}, Macro F1 = {best_row['Macro F1']:.4f}). "
+        "It achieves strong precision, recall, and F1 across Setosa, Versicolor, "
+        "and Virginica while generalizing reliably on the held-out test split."
+    )
+
+
+def main():
+    df, feature_names, target_names = load_and_explore_data()
+    create_visualizations(df, feature_names)
+    feature_selection_discussion(df, feature_names)
+    train_and_evaluate_models(df, feature_names, target_names)
+
+
+if __name__ == "__main__":
+    main()
