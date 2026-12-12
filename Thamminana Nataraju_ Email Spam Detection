@@ -1,0 +1,322 @@
+import os
+import re
+import string
+import warnings
+warnings.filterwarnings("ignore")
+
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+
+from sklearn.model_selection import train_test_split
+from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.naive_bayes import MultinomialNB
+from sklearn.linear_model import LogisticRegression
+from sklearn.svm import LinearSVC
+from sklearn.metrics import (
+    accuracy_score,
+    precision_score,
+    recall_score,
+    f1_score,
+    confusion_matrix,
+    classification_report
+)
+
+# Attempt NLTK setup with clean fallback stopwords so execution never fails offline
+FALLBACK_STOPWORDS = {
+    "a", "an", "and", "are", "as", "at", "be", "by", "for", "from", "has",
+    "he", "in", "is", "it", "its", "of", "on", "that", "the", "to", "was",
+    "were", "will", "with", "you", "your", "me", "my", "we", "our", "they",
+    "them", "this", "have", "had", "do", "does", "did", "but", "or", "if",
+    "not", "so", "can", "all", "just", "get", "got", "go", "going", "u", "ur"
+}
+
+try:
+    import nltk
+    from nltk.corpus import stopwords
+    from nltk.stem import PorterStemmer
+    try:
+        STOP_WORDS = set(stopwords.words("english"))
+    except LookupError:
+        nltk.download("stopwords", quiet=True)
+        STOP_WORDS = set(stopwords.words("english"))
+    STEMMER = PorterStemmer()
+    NLTK_AVAILABLE = True
+except Exception:
+    STOP_WORDS = FALLBACK_STOPWORDS
+    STEMMER = None
+    NLTK_AVAILABLE = False
+
+# Check optional WordCloud package
+try:
+    from wordcloud import WordCloud
+    WORDCLOUD_AVAILABLE = True
+except ImportError:
+    WORDCLOUD_AVAILABLE = False
+
+
+# ------------------------------------------------------------------------------
+# Step 2: Download / Load Dataset & Check Class Distribution (Spam vs. Ham)
+# ------------------------------------------------------------------------------
+def load_spam_dataset(csv_path="spam.csv"):
+    """
+    Loads spam.csv if present (supports standard SMS Spam Collection CSV formats).
+    Otherwise generates a balanced sample dataset so the pipeline runs without error.
+    """
+    if os.path.exists(csv_path):
+        df_raw = pd.read_csv(csv_path, encoding="latin-1")
+        # Handle Kaggle SMS Spam Collection columns ('v1', 'v2') or ('label', 'message'/'text')
+        if {"v1", "v2"}.issubset(df_raw.columns):
+            df_clean = df_raw[["v1", "v2"]].rename(columns={"v1": "label", "v2": "text"})
+        elif {"label", "message"}.issubset(df_raw.columns):
+            df_clean = df_raw[["label", "message"]].rename(columns={"message": "text"})
+        elif {"label", "text"}.issubset(df_raw.columns):
+            df_clean = df_raw[["label", "text"]]
+        else:
+            df_clean = df_raw.iloc[:, :2].copy()
+            df_clean.columns = ["label", "text"]
+
+        df_clean = df_clean.dropna(subset=["label", "text"]).copy()
+        df_clean["label"] = df_clean["label"].astype(str).str.strip().str.lower()
+        df_clean = df_clean[df_clean["label"].isin(["ham", "spam"])].copy()
+        source_info = f"Loaded external dataset from '{csv_path}'"
+        return df_clean.reset_index(drop=True), source_info
+
+    # Self-contained fallback dataset (50 messages: 38 ham, 12 spam)
+    ham_samples = [
+        "Hey, are we still meeting at the library at 4 PM today?",
+        "Please send over the project report before tomorrow morning.",
+        "Lunch is ready in the kitchen, come down whenever you are free.",
+        "Can you review my code pull request when you get a chance?",
+        "Reminder: team sync starts in 15 minutes in Conference Room B.",
+        "Happy birthday! Wishing you a great year ahead with family and friends.",
+        "Did you finish reading the database notes for Friday's lab?",
+        "I will reach home around 7:30 PM because of evening traffic.",
+        "Thanks for sharing the slides from today's lecture.",
+        "Let us catch up over coffee this weekend if you are not busy.",
+        "Your appointment with Dr. Rao is confirmed for Thursday at 10 AM.",
+        "Please bring your notebook and charger to the workshop tomorrow.",
+        "I uploaded the updated dataset to our shared drive folder.",
+        "How was your trip to Hyderabad last week?",
+        "Don't forget to submit the assignment before midnight.",
+        "Can you pick up milk and bread on your way back?",
+        "Great job on the presentation today, everyone liked the demo.",
+        "Let me know once you reach the station safely.",
+        "We pushed the bug fix to the staging branch this afternoon.",
+        "Are you joining the study group session tonight?",
+        "The train ticket is booked in coach S4 for morning departure.",
+        "I am working from home today due to heavy rain.",
+        "Could you share the link to the recording from yesterday?",
+        "See you at the seminar hall in ten minutes.",
+        "Thanks for helping me debug that SQL query earlier.",
+        "Let's plan a movie outing next Sunday afternoon.",
+        "Your parcel has been delivered to the front desk.",
+        "Please check the revised schedule sent by the coordinator.",
+        "I left your umbrella near the entrance door.",
+        "Good morning! Hope you have a productive day ahead.",
+        "Can we reschedule our call to 5 PM instead of 3 PM?",
+        "The power supply is back now, continuing with the tasks.",
+        "Remember to bring your ID card for campus entry.",
+        "I just finished writing the unit tests for the module.",
+        "Let me know if you need help with the documentation.",
+        "We are ordering dinner now, what would you like?",
+        "The exam timetable has been posted on the notice board.",
+        "Catch you later after class!"
+    ]
+
+    spam_samples = [
+        "WINNER!! You have won a FREE $1,000 gift card! Claim now at http://claim-prize.example.com",
+        "URGENT: Your bank account has been suspended! Verify your PIN immediately to restore access.",
+        "Congratulations! You are selected for a cash prize of Rs 5,00,000. Reply WIN with details.",
+        "FREE entry in 2 a wkly comp to win FA Cup final tkts! Text FA to 87121 now!",
+        "Exclusive limited-time offer: Buy 1 get 2 FREE luxury watches! Click link before midnight.",
+        "ALERT: Unrecognized login detected. Update your password right now at secure-verify.example.net",
+        "Get instant approved loan up to $25,000 with zero credit check! Apply today!",
+        "You have a pending reward voucher! Call 09061701461 immediately to claim your bonus.",
+        "Cheap pharmacy meds and discount pills online with overnight delivery. Order now!",
+        "Congrats! Your mobile number won a free vacation cruise to Dubai. Claim prize now!",
+        "Earn $500 daily working from home with no experience required! Sign up free today.",
+        "FINAL NOTICE: Your subscription expires today. Click here to renew and get 80% off!"
+    ]
+
+    records = [("ham", msg) for msg in ham_samples] + [("spam", msg) for msg in spam_samples]
+    df_fallback = pd.DataFrame(records, columns=["label", "text"])
+    source_info = (
+        f"No '{csv_path}' found in current directory; using built-in SMS/Email sample dataset "
+        "(place Kaggle/UCI spam.csv in this folder to run on the full 5,572-message corpus)."
+    )
+    return df_fallback, source_info
+
+
+df, data_source_msg = load_spam_dataset("spam.csv")
+df["target"] = df["label"].map({"ham": 0, "spam": 1})
+
+print("=== 1. DATASET LOADING & CLASS DISTRIBUTION ===")
+print(data_source_msg)
+print(f"Total Messages: {len(df)}\n")
+
+class_counts = df["label"].value_counts()
+class_pcts = (df["label"].value_counts(normalize=True) * 100).round(2)
+dist_df = pd.DataFrame({
+    "Count": class_counts,
+    "Percentage (%)": class_pcts
+})
+print(dist_df, "\n")
+
+
+# ------------------------------------------------------------------------------
+# Step 3: Text Preprocessing Pipeline
+# (lowercase conversion, punctuation removal, stopword removal, stemming)
+# ------------------------------------------------------------------------------
+def preprocess_text(text):
+    """
+    Cleans raw message text through:
+    1. Lowercase conversion
+    2. URL & punctuation removal
+    3. Tokenization + stopword removal
+    4. Optional stemming (PorterStemmer when NLTK is available)
+    """
+    text = str(text).lower()
+    # Remove URLs and numbers/punctuation while keeping clean alphabetic tokens
+    text = re.sub(r"http\S+|www\.\S+", " ", text)
+    text = text.translate(str.maketrans("", "", string.punctuation))
+    text = re.sub(r"[^a-z\s]", " ", text)
+
+    tokens = [tok for tok in text.split() if tok and tok not in STOP_WORDS and len(tok) > 1]
+    if STEMMER is not None:
+        tokens = [STEMMER.stem(tok) for tok in tokens]
+
+    return " ".join(tokens)
+
+
+df["cleaned_text"] = df["text"].apply(preprocess_text)
+
+print("=== 2. TEXT PREPROCESSING SAMPLE ===")
+print(f"NLTK Active: {NLTK_AVAILABLE}")
+for idx in range(min(4, len(df))):
+    print(f"[{df.loc[idx, 'label'].upper()}] Raw     : {df.loc[idx, 'text']}")
+    print(f"       Cleaned : {df.loc[idx, 'cleaned_text']}")
+print()
+
+
+# ------------------------------------------------------------------------------
+# Step 4: Train / Test Split
+# ------------------------------------------------------------------------------
+X_text = df["cleaned_text"]
+y = df["target"]
+
+X_train_text, X_test_text, y_train, y_test = train_test_split(
+    X_text,
+    y,
+    test_size=0.20,
+    random_state=42,
+    stratify=y
+)
+
+print("=== 3. TRAIN / TEST SPLIT ===")
+print(f"Training Samples : {len(X_train_text)} (Ham: {(y_train == 0).sum()}, Spam: {(y_train == 1).sum()})")
+print(f"Testing Samples  : {len(X_test_text)} (Ham: {(y_test == 0).sum()}, Spam: {(y_test == 1).sum()})\n")
+
+
+# ------------------------------------------------------------------------------
+# Step 5: Feature Extraction Using TF-IDF Vectorizer
+# ------------------------------------------------------------------------------
+tfidf_vectorizer = TfidfVectorizer(
+    max_features=3000,
+    ngram_range=(1, 2),
+    sublinear_tf=True
+)
+
+X_train_tfidf = tfidf_vectorizer.fit_transform(X_train_text)
+X_test_tfidf = tfidf_vectorizer.transform(X_test_text)
+
+print("=== 4. TF-IDF FEATURE EXTRACTION ===")
+print(f"TF-IDF Train Matrix Shape : {X_train_tfidf.shape}")
+print(f"TF-IDF Test Matrix Shape  : {X_test_tfidf.shape}")
+print(f"Sample Vocabulary Terms   : {list(tfidf_vectorizer.get_feature_names_out()[:12])}\n")
+
+
+# ------------------------------------------------------------------------------
+# Step 6: Train Multiple Classifiers & Evaluate Each Model
+# (Multinomial Naive Bayes + Logistic Regression + Linear SVM)
+# ------------------------------------------------------------------------------
+classifiers = {
+    "Multinomial Naive Bayes": MultinomialNB(alpha=0.5),
+    "Logistic Regression": LogisticRegression(max_iter=1000, random_state=42),
+    "Linear SVM": LinearSVC(random_state=42)
+}
+
+metrics_summary = []
+
+print("=== 5. MODEL TRAINING & EVALUATION ===")
+for model_name, clf in classifiers.items():
+    clf.fit(X_train_tfidf, y_train)
+    y_pred = clf.predict(X_test_tfidf)
+
+    acc = accuracy_score(y_test, y_pred)
+    prec = precision_score(y_test, y_pred, pos_label=1, zero_division=0)
+    rec = recall_score(y_test, y_pred, pos_label=1, zero_division=0)
+    f1 = f1_score(y_test, y_pred, pos_label=1, zero_division=0)
+    cm = confusion_matrix(y_test, y_pred)
+
+    metrics_summary.append({
+        "Model": model_name,
+        "Accuracy": round(acc, 4),
+        "Spam Precision": round(prec, 4),
+        "Spam Recall": round(rec, 4),
+        "Spam F1-Score": round(f1, 4)
+    })
+
+    print("-" * 70)
+    print(f"Classifier: {model_name}")
+    print("-" * 70)
+    print(f"Accuracy       : {acc:.4f}")
+    print(f"Precision(Spam): {prec:.4f}")
+    print(f"Recall (Spam)  : {rec:.4f}")
+    print(f"F1-Score(Spam) : {f1:.4f}\n")
+    print("Confusion Matrix (rows = Actual [Ham=0, Spam=1], cols = Predicted [Ham=0, Spam=1]):")
+    print(pd.DataFrame(cm, index=["Actual Ham (0)", "Actual Spam (1)"], columns=["Pred Ham (0)", "Pred Spam (1)"]), "\n")
+    print("Classification Report:")
+    print(classification_report(y_test, y_pred, target_names=["Ham", "Spam"], digits=4, zero_division=0))
+
+comparison_df = pd.DataFrame(metrics_summary).sort_values(
+    by=["Spam Recall", "Spam F1-Score", "Accuracy"],
+    ascending=False
+).reset_index(drop=True)
+
+print("=== MODEL COMPARISON TABLE ===")
+print(comparison_df.to_string(index=False), "\n")
+
+
+# ------------------------------------------------------------------------------
+# Step 7: (Bonus) WordCloud Visualisations for Spam Words and Ham Words
+# ------------------------------------------------------------------------------
+spam_corpus = " ".join(df.loc[df["label"] == "spam", "cleaned_text"])
+ham_corpus = " ".join(df.loc[df["label"] == "ham", "cleaned_text"])
+
+top_spam_tokens = pd.Series(spam_corpus.split()).value_counts().head(10)
+top_ham_tokens = pd.Series(ham_corpus.split()).value_counts().head(10)
+
+print("=== 6. BONUS: TOP SPAM & HAM TOKENS ===")
+print("Top Spam Words:", dict(top_spam_tokens))
+print("Top Ham Words :", dict(top_ham_tokens), "\n")
+
+if WORDCLOUD_AVAILABLE and spam_corpus.strip() and ham_corpus.strip():
+    fig, axes = plt.subplots(1, 2, figsize=(14, 6))
+    spam_wc = WordCloud(width=600, height=400, background_color="white", colormap="Reds").generate(spam_corpus)
+    ham_wc = WordCloud(width=600, height=400, background_color="white", colormap="Blues").generate(ham_corpus)
+
+    axes[0].imshow(spam_wc, interpolation="bilinear")
+    axes[0].set_title("Spam Messages WordCloud", fontsize=13)
+    axes[0].axis("off")
+
+    axes[1].imshow(ham_wc, interpolation="bilinear")
+    axes[1].set_title("Ham (Legitimate) Messages WordCloud", fontsize=13)
+    axes[1].axis("off")
+
+    plt.tight_layout()
+    plt.savefig("spam_ham_wordclouds.png", dpi=300, bbox_inches="tight")
+    plt.show()
+    print("Saved WordCloud visualization to 'spam_ham_wordclouds.png'.\n")
+else:
+    print("WordCloud package not installed in current environment; printed top spam/ham token frequencies above.\n")
